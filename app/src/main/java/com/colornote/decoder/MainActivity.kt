@@ -159,11 +159,12 @@ class MainActivity : ComponentActivity() {
     private fun writeExcelExport(uri: android.net.Uri) {
         try {
             val csv = StringBuilder()
-            val headers = listOf("Entry type", "Reminder date", "Repeated?", "Note content", "Created date", "Modified date")
+            val headers = listOf("Entry type", "Note title", "Reminder date", "Repeated?", "Note content", "Created date", "Modified date")
             csv.append(headers.joinToString(",") { csvCell(it) }).append("\r\n")
             notes.forEach { n ->
                 val row = listOf(
                     if (n.isCalendarEntry) "Calendar entry" else "Note",
+                    n.title,
                     if (n.isCalendarEntry) date(n.reminderDate) else "N/A",
                     if (n.isCalendarEntry) n.repeatLabel else "N/A",
                     n.body,
