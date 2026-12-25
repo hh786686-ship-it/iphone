@@ -17,7 +17,7 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import java.util.zip.InflaterInputStream
 
-data class Note(val title:String, val body:String, val created:Long, val modified:Long, val checklist:Boolean)
+data class Note(val title:String, val body:String, val created:Long, val modified:Long, val checklist:Boolean, val color:String)
 
 class MainActivity : ComponentActivity() {
     private lateinit var password: EditText
@@ -84,7 +84,11 @@ class MainActivity : ComponentActivity() {
             status.text = "Recovered ${notes.size} note(s). Your backup stays on this device."
             exportButton.isEnabled = notes.isNotEmpty()
             list.removeAllViews()
-            notes.forEachIndexed { index, note ->
+            val visibleNotes = notes.take(100)
+            if (notes.size > visibleNotes.size) {
+                list.addView(TextView(this).apply { text = "Showing the first 100 notes to keep the app stable. All ${notes.size} notes are still included in the export."; textSize = 13f; setPadding(8, 8, 8, 12) })
+            }
+            visibleNotes.forEachIndexed { index, note ->
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(10, 12, 10, 12)
@@ -97,6 +101,10 @@ class MainActivity : ComponentActivity() {
                 card.addView(TextView(this).apply {
                     text = note.body.take(500) + if (note.body.length > 500) "…" else ""
                     textSize = 14f
+                })
+                card.addView(TextView(this).apply {
+                    text = "Colour: ${note.color.ifBlank { "Not found in backup" }}"
+                    textSize = 12f
                 })
                 card.addView(TextView(this).apply {
                     text = "Created: ${date(note.created)}   Modified: ${date(note.modified)}"
@@ -121,6 +129,7 @@ class MainActivity : ComponentActivity() {
             contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { out ->
                 notes.forEach { n ->
                     out.appendLine(n.title.ifBlank { "(Untitled)" })
+                    out.appendLine("Colour: ${n.color.ifBlank { "Not found in backup" }}")
                     out.appendLine("Created: ${date(n.created)} | Modified: ${date(n.modified)}")
                     out.appendLine(n.body)
                     out.appendLine()
@@ -189,8 +198,12 @@ object ColorNoteDecoder {
                     if (type != 256 && state != 256 && state != 32 &&
                         title != "syncable_settings" && title != "name_master_password" &&
                         obj.has("note") && (state == 0 || state == 16)) {
+                        val colorKeys = listOf("color", "colour", "color_id", "colour_id", "note_color", "note_colour", "background_color", "backgroundColor", "color_code")
+                        val color = colorKeys.firstNotNullOfOrNull { key ->
+                            if (obj.has(key) && !obj.isNull(key)) obj.opt(key)?.toString() else null
+                        } ?: ""
                         result.add(Note(title, obj.optString("note", ""),
-                            obj.optLong("created_date", 0), obj.optLong("modified_date", 0), type == 16))
+                            obj.optLong("created_date", 0), obj.optLong("modified_date", 0), type == 16, color))
                     }
                 }
             }
