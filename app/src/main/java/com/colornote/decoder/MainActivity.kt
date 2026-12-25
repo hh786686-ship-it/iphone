@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
     private val openFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readBackup(uri)
     }
-    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.ms-excel")) { uri ->
+    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) writeExcelExport(uri)
     }
 
@@ -82,9 +82,9 @@ class MainActivity : ComponentActivity() {
         status = TextView(this).apply { text = "No backup selected"; setPadding(0, 12, 0, 12) }
         root.addView(status)
         exportButton = Button(this).apply {
-            text = "Export as Excel (.xls)"
+            text = "Export spreadsheet (.csv)"
             isEnabled = false
-            setOnClickListener { saveFile.launch("ColorNote-export.xls") }
+            setOnClickListener { saveFile.launch("ColorNote-export.csv") }
         }
         root.addView(exportButton)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -153,44 +153,32 @@ class MainActivity : ComponentActivity() {
         if (value <= 0) "—" else java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
             .format(java.util.Date(value))
 
-    private fun xmlEscape(value: String): String = value
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-        .replace("'", "&apos;")
-
-    private fun cell(value: String): String =
-        "<Cell><Data ss:Type=\"String\">${xmlEscape(value)}</Data></Cell>"
+    private fun csvCell(value: String): String =
+        "\"" + value.replace("\"", "\"\"") + "\""
 
     private fun writeExcelExport(uri: android.net.Uri) {
         try {
-            val workbook = StringBuilder()
-            workbook.append("""<?xml version="1.0" encoding="UTF-8"?>""")
-            workbook.append("""<?mso-application progid="Excel.Sheet"?>""")
-            workbook.append("""<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">""")
-            workbook.append("""<Worksheet ss:Name="ColorNote"><Table>""")
-            workbook.append("<Row>")
-            listOf("Entry type", "Reminder date", "Repeated?", "Note content", "Created date", "Modified date").forEach {
-                workbook.append(cell(it))
-            }
-            workbook.append("</Row>")
+            val csv = StringBuilder()
+            val headers = listOf("Entry type", "Reminder date", "Repeated?", "Note content", "Created date", "Modified date")
+            csv.append(headers.joinToString(",") { csvCell(it) }).append("\r\n")
             notes.forEach { n ->
-                workbook.append("<Row>")
-                workbook.append(cell(if (n.isCalendarEntry) "Calendar entry" else "Note"))
-                workbook.append(cell(if (n.isCalendarEntry) date(n.reminderDate) else "N/A"))
-                workbook.append(cell(if (n.isCalendarEntry) n.repeatLabel else "N/A"))
-                workbook.append(cell(n.body))
-                workbook.append(cell(date(n.created)))
-                workbook.append(cell(date(n.modified)))
-                workbook.append("</Row>")
+                val row = listOf(
+                    if (n.isCalendarEntry) "Calendar entry" else "Note",
+                    if (n.isCalendarEntry) date(n.reminderDate) else "N/A",
+                    if (n.isCalendarEntry) n.repeatLabel else "N/A",
+                    n.body,
+                    date(n.created),
+                    date(n.modified)
+                )
+                csv.append(row.joinToString(",") { csvCell(it) }).append("\r\n")
             }
-            workbook.append("</Table></Worksheet></Workbook>")
-            contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(workbook.toString()) }
-                ?: error("Could not create the export file.")
-            status.text = "Excel-compatible export saved: ${notes.size} rows."
+            contentResolver.openOutputStream(uri)?.use { output ->
+                output.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+                output.write(csv.toString().toByteArray(Charsets.UTF_8))
+            } ?: error("Could not create the export file.")
+            status.text = "Spreadsheet saved as CSV: ${notes.size} rows."
         } catch (e: Exception) {
-            status.text = "Excel export failed: ${e.message}"
+            status.text = "Spreadsheet export failed: ${e.message}"
         }
     }
 }
