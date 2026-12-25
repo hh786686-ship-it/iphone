@@ -26,7 +26,7 @@ data class Note(
     val reminderType: Int,
     val reminderRepeat: Int
 ) {
-    val isCalendarEntry: Boolean get() = reminderDate > 0
+    val isCalendarEntry: Boolean get() = reminderDate > 0 && reminderType == 16
     val repeatLabel: String get() = when (reminderRepeat) {
         16 -> "Daily"
         48 -> "Weekly"
