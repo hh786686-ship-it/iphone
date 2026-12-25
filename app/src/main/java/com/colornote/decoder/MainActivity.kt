@@ -1,11 +1,9 @@
 package com.colornote.decoder
 
-import android.app.Activity
 import android.os.Bundle
-import android.content.Intent
-import android.net.Uri
 import android.graphics.Typeface
 import android.view.Gravity
+import android.view.View
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,18 +15,42 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import java.util.zip.InflaterInputStream
 
-data class Note(val title:String, val body:String, val created:Long, val modified:Long, val checklist:Boolean, val color:String)
+data class Note(
+    val title: String,
+    val body: String,
+    val created: Long,
+    val modified: Long,
+    val checklist: Boolean,
+    val color: String,
+    val reminderDate: Long,
+    val reminderType: Int,
+    val reminderRepeat: Int
+) {
+    val isCalendarEntry: Boolean get() = reminderDate > 0
+    val repeatLabel: String get() = when (reminderRepeat) {
+        16 -> "Daily"
+        48 -> "Weekly"
+        64 -> "Bi-weekly"
+        80 -> "Monthly (same weekday)"
+        96 -> "Monthly (same date)"
+        112 -> "Yearly"
+        128 -> "Yearly (lunar)"
+        0 -> "One-time"
+        else -> "Unknown"
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private lateinit var password: EditText
     private lateinit var status: TextView
     private lateinit var list: LinearLayout
     private var notes: List<Note> = emptyList()
+
     private val openFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readBackup(uri)
     }
-    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri != null) writeExport(uri)
+    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.ms-excel")) { uri ->
+        if (uri != null) writeExcelExport(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,40 +75,42 @@ class MainActivity : ComponentActivity() {
             setText("0000")
         }
         root.addView(password)
-        val open = Button(this).apply {
+        root.addView(Button(this).apply {
             text = "Choose backup file"
             setOnClickListener { openFile.launch(arrayOf("*/*")) }
-        }
-        root.addView(open)
+        })
         status = TextView(this).apply { text = "No backup selected"; setPadding(0, 12, 0, 12) }
         root.addView(status)
-        val export = Button(this).apply {
-            text = "Export notes as TXT"
+        exportButton = Button(this).apply {
+            text = "Export as Excel (.xls)"
             isEnabled = false
-            setOnClickListener { saveFile.launch("ColorNote-notes.txt") }
+            setOnClickListener { saveFile.launch("ColorNote-export.xls") }
         }
-        root.addView(export)
+        root.addView(exportButton)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply { addView(list) }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
-        exportButton = export
     }
 
     private lateinit var exportButton: Button
 
-    private fun readBackup(uri: Uri) {
+    private fun readBackup(uri: android.net.Uri) {
         status.text = "Reading and decoding…"
         try {
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 ?: error("Could not open the selected file.")
             notes = ColorNoteDecoder.decode(bytes, password.text.toString())
-            status.text = "Recovered ${notes.size} note(s). Your backup stays on this device."
+            val calendarCount = notes.count { it.isCalendarEntry }
+            status.text = "Recovered ${notes.size} entries: ${calendarCount} with pending reminders. Export includes all entries."
             exportButton.isEnabled = notes.isNotEmpty()
             list.removeAllViews()
             val visibleNotes = notes.take(100)
             if (notes.size > visibleNotes.size) {
-                list.addView(TextView(this).apply { text = "Showing the first 100 notes to keep the app stable. All ${notes.size} notes are still included in the export."; textSize = 13f; setPadding(8, 8, 8, 12) })
+                list.addView(TextView(this).apply {
+                    text = "Showing the first 100 entries. All ${notes.size} entries are included in the Excel export."
+                    textSize = 13f
+                    setPadding(8, 8, 8, 12)
+                })
             }
             visibleNotes.forEachIndexed { index, note ->
                 val card = LinearLayout(this).apply {
@@ -103,7 +127,11 @@ class MainActivity : ComponentActivity() {
                     textSize = 14f
                 })
                 card.addView(TextView(this).apply {
-                    text = "Colour: ${note.color.ifBlank { "Not found in backup" }}"
+                    text = "Type: ${if (note.isCalendarEntry) "Calendar entry" else "Note"}   Colour: ${note.color}"
+                    textSize = 12f
+                })
+                card.addView(TextView(this).apply {
+                    text = "Reminder: ${if (note.isCalendarEntry) date(note.reminderDate) else "N/A"}   Repeat: ${if (note.isCalendarEntry) note.repeatLabel else "N/A"}"
                     textSize = 12f
                 })
                 card.addView(TextView(this).apply {
@@ -121,24 +149,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun date(value: Long): String = if (value <= 0) "—" else
-        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(value))
+    private fun date(value: Long): String =
+        if (value <= 0) "—" else java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(value))
 
-    private fun writeExport(uri: Uri) {
+    private fun xmlEscape(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+
+    private fun cell(value: String): String =
+        "<Cell><Data ss:Type=\"String\">${xmlEscape(value)}</Data></Cell>"
+
+    private fun writeExcelExport(uri: android.net.Uri) {
         try {
-            contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { out ->
-                notes.forEach { n ->
-                    out.appendLine(n.title.ifBlank { "(Untitled)" })
-                    out.appendLine("Colour: ${n.color.ifBlank { "Not found in backup" }}")
-                    out.appendLine("Created: ${date(n.created)} | Modified: ${date(n.modified)}")
-                    out.appendLine(n.body)
-                    out.appendLine()
-                    out.appendLine("--------------------------------------------------")
-                }
+            val workbook = StringBuilder()
+            workbook.append("""<?xml version="1.0" encoding="UTF-8"?>""")
+            workbook.append("""<?mso-application progid="Excel.Sheet"?>""")
+            workbook.append("""<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">""")
+            workbook.append("""<Worksheet ss:Name="ColorNote"><Table>""")
+            workbook.append("<Row>")
+            listOf("Entry type", "Reminder date", "Repeated?", "Note content", "Created date", "Modified date").forEach {
+                workbook.append(cell(it))
             }
-            status.text = "Export saved."
+            workbook.append("</Row>")
+            notes.forEach { n ->
+                workbook.append("<Row>")
+                workbook.append(cell(if (n.isCalendarEntry) "Calendar entry" else "Note"))
+                workbook.append(cell(if (n.isCalendarEntry) date(n.reminderDate) else "N/A"))
+                workbook.append(cell(if (n.isCalendarEntry) n.repeatLabel else "N/A"))
+                workbook.append(cell(n.body))
+                workbook.append(cell(date(n.created)))
+                workbook.append(cell(date(n.modified)))
+                workbook.append("</Row>")
+            }
+            workbook.append("</Table></Worksheet></Workbook>")
+            contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(workbook.toString()) }
+                ?: error("Could not create the export file.")
+            status.text = "Excel-compatible export saved: ${notes.size} rows."
         } catch (e: Exception) {
-            status.text = "Export failed: ${e.message}"
+            status.text = "Excel export failed: ${e.message}"
         }
     }
 }
@@ -157,16 +209,15 @@ object ColorNoteDecoder {
         }
         val header = DataInputStream(ByteArrayInputStream(file, 8, 20))
         val major = header.readInt()
-        header.readInt() // minor
-        header.readLong() // backup timestamp
-        header.readInt() // active note count
+        header.readInt()
+        header.readLong()
+        header.readInt()
         val encrypted = file.copyOfRange(HEADER, file.size)
         require(encrypted.isNotEmpty() && encrypted.size % 16 == 0) { "Backup data is incomplete." }
         val pass = password.ifEmpty { "0000" }
         val passBytes = ByteArray(pass.length) { pass[it].code.toByte() }
         val salt = "ColorNote Fixed Salt".toByteArray(Charsets.US_ASCII)
-        val material = passBytes + salt
-        val key = MessageDigest.getInstance("MD5").digest(material)
+        val key = MessageDigest.getInstance("MD5").digest(passBytes + salt)
         val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(ByteArray(16)))
         var plain = cipher.doFinal(encrypted)
@@ -198,12 +249,30 @@ object ColorNoteDecoder {
                     if (type != 256 && state != 256 && state != 32 &&
                         title != "syncable_settings" && title != "name_master_password" &&
                         obj.has("note") && (state == 0 || state == 16)) {
-                        val colorKeys = listOf("color", "colour", "color_id", "colour_id", "note_color", "note_colour", "background_color", "backgroundColor", "color_code")
-                        val color = colorKeys.firstNotNullOfOrNull { key ->
-                            if (obj.has(key) && !obj.isNull(key)) obj.opt(key)?.toString() else null
-                        } ?: ""
-                        result.add(Note(title, obj.optString("note", ""),
-                            obj.optLong("created_date", 0), obj.optLong("modified_date", 0), type == 16, color))
+                        val colorIndex = obj.optInt("color_index", 3)
+                        val color = when (colorIndex) {
+                            1 -> "Red"
+                            2 -> "Orange"
+                            3 -> "Yellow"
+                            4 -> "Green"
+                            5 -> "Blue"
+                            6 -> "Purple"
+                            7 -> "Black"
+                            8 -> "Gray"
+                            9 -> "White"
+                            else -> "Unknown (index $colorIndex)"
+                        }
+                        result.add(Note(
+                            title = title,
+                            body = obj.optString("note", ""),
+                            created = obj.optLong("created_date", 0),
+                            modified = obj.optLong("modified_date", 0),
+                            checklist = type == 16,
+                            color = color,
+                            reminderDate = obj.optLong("reminder_date", 0),
+                            reminderType = obj.optInt("reminder_type", 0),
+                            reminderRepeat = obj.optInt("reminder_repeat", 0)
+                        ))
                     }
                 }
             }
